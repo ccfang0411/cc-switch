@@ -415,7 +415,7 @@ async fn query_zhipu(base_url: &str, api_key: &str) -> Result<CodingPlanOutcome,
 
 /// 拆出 url 参数便于用本地 server 测试鉴权失败 / 没有套餐两条路径。
 async fn query_zhipu_at(url: &str, api_key: &str) -> Result<CodingPlanOutcome, String> {
-    let client = crate::proxy::http_client::get();
+    let client = crate::proxy::http_client::get_for_url(url);
     let request = client
         .get(url)
         .header("Authorization", api_key) // 注意：智谱不加 Bearer 前缀
@@ -576,7 +576,7 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
 // ── ZenMux ──────────────────────────────────────────────────
 
 async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    let client = crate::proxy::http_client::get_for_url(base_url);
 
     let request = client
         .get(base_url)
@@ -1215,7 +1215,7 @@ fn parse_command_code_quota(
 }
 
 async fn query_command_code_at(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    let client = crate::proxy::http_client::get_for_url(base_url);
 
     let whoami = match fetch_command_code_json(
         &client,
@@ -1810,7 +1810,7 @@ async fn query_zhipu_team_at(
     organization_id: &str,
     project_id: &str,
 ) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    let client = crate::proxy::http_client::get_for_url(quota_url_base);
     let url = format!("{quota_url_base}?type=2");
 
     let request = client
@@ -2191,7 +2191,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_401_maps_to_expired_credentials() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
 
         let quota = query_command_code_at(&base_url, "k")
@@ -2209,7 +2208,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_403_is_reported_with_body() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response(
             "403 Forbidden",
             r#"{"error":{"code":"upgrade_required"}}"#,
@@ -2226,7 +2224,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_429_is_reported_as_deterministic_error() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) =
             spawn_once_server(Some(http_response("429 Too Many Requests", "slow down")));
 
@@ -2241,7 +2238,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_invalid_json_is_deterministic_parse_error() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
 
         let quota = query_command_code_at(&base_url, "k")
@@ -2258,7 +2254,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_subscription_transient_is_err() {
-        ensure_no_proxy_for_loopback();
         let responses = vec![
             Some(http_response(
                 "200 OK",
@@ -2280,7 +2275,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_summary_transient_is_err() {
-        ensure_no_proxy_for_loopback();
         let responses = vec![
             Some(http_response(
                 "200 OK",
@@ -2306,7 +2300,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_summary_http_error_is_deterministic() {
-        ensure_no_proxy_for_loopback();
         let responses = vec![
             Some(http_response(
                 "200 OK",
@@ -2334,7 +2327,6 @@ mod tests {
 
     #[tokio::test]
     async fn command_code_queries_all_four_alpha_endpoints_in_order() {
-        ensure_no_proxy_for_loopback();
         let responses = vec![
             Some(http_response(
                 "200 OK",
@@ -3177,16 +3169,6 @@ mod tests {
     use super::{get_coding_plan_quota, query_zenmux};
     use std::io::{Read, Write};
 
-    /// 测试进程内可能有其他用例临时 set_var HTTP_PROXY（http_client 的
-    /// loopback 检测测试），NO_PROXY 保证本地回环请求始终直连。
-    fn ensure_no_proxy_for_loopback() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-            std::env::set_var("no_proxy", "127.0.0.1,localhost");
-        });
-    }
-
     /// 起一个只服务一次连接的本地 HTTP server。`response=None` 表示读完请求
     /// 直接断开（模拟响应前连接中断）。返回它的 base_url。
     fn spawn_once_server(response: Option<String>) -> (String, std::thread::JoinHandle<()>) {
@@ -3249,7 +3231,6 @@ mod tests {
 
     #[tokio::test]
     async fn transient_connection_refused_returns_err() {
-        ensure_no_proxy_for_loopback();
         // 绑定后立刻释放端口 → 连接被拒（send 失败）
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("local addr").port();
@@ -3262,7 +3243,6 @@ mod tests {
 
     #[tokio::test]
     async fn transient_connection_closed_before_response_returns_err() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(None);
 
         let result = query_zenmux(&base_url, "k").await;
@@ -3273,7 +3253,6 @@ mod tests {
 
     #[tokio::test]
     async fn transient_truncated_body_returns_err() {
-        ensure_no_proxy_for_loopback();
         // 声明 content-length: 100 但只写一小段就断开 → 读体中断。
         // 锁定 bytes() 先于解析：这类失败必须走 Err（瞬时），不能因 reqwest 把
         // 读体错误包成 decode 而被误判成确定性的 "Failed to parse response"。
@@ -3290,7 +3269,6 @@ mod tests {
 
     #[tokio::test]
     async fn deterministic_http_401_stays_ok_with_auth_error() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
 
         let quota = query_zenmux(&base_url, "k")
@@ -3305,7 +3283,6 @@ mod tests {
 
     #[tokio::test]
     async fn deterministic_http_429_stays_ok_with_status_in_error() {
-        ensure_no_proxy_for_loopback();
         let (base_url, handle) =
             spawn_once_server(Some(http_response("429 Too Many Requests", "slow down")));
 
@@ -3322,7 +3299,6 @@ mod tests {
 
     #[tokio::test]
     async fn deterministic_invalid_json_body_stays_ok_with_parse_error() {
-        ensure_no_proxy_for_loopback();
         // 完整读到响应体但不是 JSON → is_decode → 确定性解析失败
         let (base_url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
 
@@ -3425,7 +3401,6 @@ mod tests {
 
     #[tokio::test]
     async fn zhipu_team_request_carries_type2_and_org_project_headers() {
-        ensure_no_proxy_for_loopback();
         // 响应 shape 与个人版一致：两条 TOKENS_LIMIT（unit 3/6）→ five_hour + weekly。
         let body = serde_json::json!({
             "success": true,
@@ -3524,8 +3499,6 @@ mod tests {
 
     #[tokio::test]
     async fn zhipu_personal_query_routes_plan_no_plan_and_auth_failure() {
-        ensure_no_proxy_for_loopback();
-
         // 有套餐 → 套餐档位
         let plan_body = json!({
             "success": true,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CC Switch",
-  "version": "4.0.40-kimicode.20261125163629",
+  "version": "4.0.43-kimicode.20261127143025",
   "identifier": "com.ccswitch.desktop",
   "build": {
     "frontendDist": "../dist",

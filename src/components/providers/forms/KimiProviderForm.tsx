@@ -298,7 +298,7 @@ export function KimiProviderForm({
       if (managedAuth === "xai_oauth")
         return fetchXaiOauthModels(effectiveAccountId);
       if (managedAuth === "github_copilot" && effectiveAccountId) {
-        const models = await copilotGetModelsForAccount(effectiveAccountId);
+        const { models } = await copilotGetModelsForAccount(effectiveAccountId);
         return models
           .filter((model) => model.model_picker_enabled)
           .map((model) => ({

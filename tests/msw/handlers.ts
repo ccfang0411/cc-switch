@@ -311,6 +311,11 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_sync_default_profile`, () =>
     success("Test-Device"),
   ),
+  http.post(`${TAURI_ENDPOINT}/get_copilot_vscode_targets`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/sync_copilot_vscode`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_copilot_vscode_sync_status`, () =>
+    success({ pending: false, error: null }),
+  ),
 
   http.post(`${TAURI_ENDPOINT}/check_env_conflicts`, () => success([])),
 
@@ -701,6 +706,15 @@ export const handlers = [
       current: false,
       unavailable: "not_running",
       error: null,
+    }),
+  ),
+  // 授权中心的 CodeBuddy 分区一打开就读本机登录状态：默认没装 / 没登录
+  http.post(`${TAURI_ENDPOINT}/codebuddy_account_live`, () =>
+    success({
+      state: "none",
+      account_id: null,
+      label: null,
+      domain: null,
     }),
   ),
 ];

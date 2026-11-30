@@ -8,7 +8,7 @@ import {
   resolveMoneyDisplay,
   USD_DISPLAY,
 } from "@/components/usage/format";
-import { useSettingsQuery } from "@/lib/query";
+import { useSettingsQuery } from "@/lib/query/settings";
 import { useUsdCnyRateQuery } from "@/lib/query/exchangeRate";
 
 /**

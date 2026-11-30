@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -109,10 +109,9 @@ const appPath = resolve(
   root,
   "src-tauri/target/release/bundle/macos/CC Switch.app",
 );
-const dmgPath = resolve(
-  root,
-  `src-tauri/target/release/bundle/dmg/CC Switch_${version}_${arch}.dmg`,
-);
+const dmgDir = resolve(root, "src-tauri/target/release/bundle/dmg");
+mkdirSync(dmgDir, { recursive: true });
+const dmgPath = resolve(dmgDir, `CC Switch_${version}_${arch}.dmg`);
 const dmg = spawnSync(
   "hdiutil",
   [

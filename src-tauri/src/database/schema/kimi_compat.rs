@@ -34,6 +34,19 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+pub(super) fn repair_proxy_config(conn: &Connection) -> Result<(), AppError> {
+    if Database::table_exists(conn, "proxy_config")? {
+        extend_proxy_check(conn)?;
+        conn.execute_batch(
+            "UPDATE proxy_config SET app_type = 'kimi' WHERE app_type = 'kimicode'
+               AND NOT EXISTS (SELECT 1 FROM proxy_config WHERE app_type = 'kimi');
+             INSERT INTO proxy_config (app_type) SELECT 'kimi'
+               WHERE NOT EXISTS (SELECT 1 FROM proxy_config WHERE app_type = 'kimi');",
+        )?;
+    }
+    Ok(())
+}
+
 fn column_names(conn: &Connection, table: &str) -> Result<Vec<String>, AppError> {
     let mut statement = conn.prepare(&format!("PRAGMA table_info({})", quoted(table)))?;
     let names = statement
@@ -467,6 +480,58 @@ mod tests {
         assert_eq!(saved["future"], payload["future"]);
         assert!(!conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
         Database::apply_schema_migrations_on_conn(&conn)?;
+        Ok(())
+    }
+
+    #[test]
+    fn official_v28_gets_a_writable_kimi_proxy_without_resetting_codebuddy() -> Result<(), AppError>
+    {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA user_version=28;
+            CREATE TABLE proxy_config(app_type TEXT PRIMARY KEY CHECK(app_type IN ('claude','codex','gemini','grokbuild')), max_retries INTEGER NOT NULL DEFAULT 3);
+            INSERT INTO proxy_config VALUES ('codex', 8);
+            CREATE TABLE mcp_servers(enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0);
+            INSERT INTO mcp_servers VALUES(1);")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(
+            conn.execute(
+                "UPDATE proxy_config SET max_retries=11 WHERE app_type='kimi'",
+                []
+            )?,
+            1
+        );
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        let values: (i64, i64, bool) = conn.query_row("SELECT (SELECT max_retries FROM proxy_config WHERE app_type='kimi'), (SELECT max_retries FROM proxy_config WHERE app_type='codex'), enabled_codebuddy FROM mcp_servers", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        assert_eq!(values, (11, 8, true));
+        Ok(())
+    }
+
+    #[test]
+    fn private_v28_gets_codebuddy_and_keeps_existing_kimi_settings() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA user_version=28;
+            CREATE TABLE mcp_servers(enabled_kimi BOOLEAN);
+            CREATE TABLE skills(enabled_kimi BOOLEAN);
+            INSERT INTO mcp_servers VALUES(1);
+            INSERT INTO skills VALUES(1);
+            CREATE TABLE proxy_config(app_type TEXT PRIMARY KEY, max_retries INTEGER NOT NULL DEFAULT 3);
+            INSERT INTO proxy_config VALUES('kimi', 12), ('kimicode', 3);")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        for table in ["mcp_servers", "skills"] {
+            assert!(conn.query_row(
+                &format!("SELECT enabled_kimi AND NOT enabled_codebuddy FROM {table}"),
+                [],
+                |r| r.get::<_, bool>(0)
+            )?);
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT max_retries FROM proxy_config WHERE app_type='kimi'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            12
+        );
         Ok(())
     }
 

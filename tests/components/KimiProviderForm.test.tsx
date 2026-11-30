@@ -134,15 +134,18 @@ function setupManaged(authProvider: KimiManagedAuth, usable = true) {
       requests(await request.json());
       return HttpResponse.json(
         authProvider === "github_copilot"
-          ? catalog.map((model) => ({
-              id: model.id,
-              name: model.displayName ?? model.id,
-              vendor: "Test",
-              model_picker_enabled: true,
-              context_window: model.contextWindow,
-              reasoning_effort: model.supportedReasoningEfforts,
-              supports_vision: model.inputModalities?.includes("image"),
-            }))
+          ? {
+              models: catalog.map((model) => ({
+                id: model.id,
+                name: model.displayName ?? model.id,
+                vendor: "Test",
+                model_picker_enabled: true,
+                context_window: model.contextWindow,
+                reasoning_effort: model.supportedReasoningEfforts,
+                supports_vision: model.inputModalities?.includes("image"),
+              })),
+              autoRoutingSupported: false,
+            }
           : catalog.map((model) => ({ ...model, ownedBy: "Test" })),
       );
     }),

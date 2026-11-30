@@ -5,6 +5,7 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::proxy::types::*;
+use rusqlite::OptionalExtension;
 
 use super::super::{lock_conn, lock_recovering, Database};
 
@@ -264,6 +265,13 @@ impl Database {
 
     fn update_proxy_config_for_app_sync(&self, config: AppProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let previous_failover = conn
+            .query_row(
+                "SELECT auto_failover_enabled != 0 FROM proxy_config WHERE app_type = ?1",
+                [&config.app_type],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
 
         conn.execute(
             "UPDATE proxy_config SET
@@ -296,6 +304,12 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        if let (true, Ok(app)) = (
+            previous_failover.is_some_and(|previous| previous != config.auto_failover_enabled),
+            config.app_type.parse(),
+        ) {
+            self.advance_route_revision(&app);
+        }
 
         Ok(())
     }
@@ -340,7 +354,7 @@ impl Database {
         Ok(())
     }
 
-    /// 初始化 proxy_config 表的三行数据
+    /// 初始化各代理应用的默认行
     ///
     /// 使用与 schema.rs seed 相同的 per-app 默认值
     fn init_proxy_config_rows(&self) -> Result<(), AppError> {
@@ -395,15 +409,9 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // kimicode: Anthropic inbound, upstream protocol chosen per row; same defaults as Codex.
         conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
-                app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES ('kimicode', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
+            "INSERT OR IGNORE INTO proxy_config (app_type) VALUES (?1)",
+            [AppType::Kimi],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 

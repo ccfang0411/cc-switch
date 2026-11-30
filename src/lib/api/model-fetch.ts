@@ -18,6 +18,9 @@ export interface FetchedModel {
   displayName?: string;
   inputModalities?: string[];
   alias?: string;
+  billing?: { auto_discount?: number };
+  /** Marker for the Copilot virtual Auto entry; it is not an upstream model. */
+  isCopilotAuto?: boolean;
 }
 
 export interface ModelFetchOptions {
