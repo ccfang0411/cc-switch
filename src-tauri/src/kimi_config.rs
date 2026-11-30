@@ -951,6 +951,83 @@ pub(crate) fn save_oauth_login(
     )
 }
 
+/// Point Kimi's web-search service at the local search proxy.
+///
+/// Only the `base_url` / `api_key` keys of `[services.moonshot_search]` change in
+/// place, so comments and custom fields in that table survive. `oauth` must be
+/// removed: Kimi prefers its OAuth token over the local `api_key` otherwise.
+pub(crate) fn set_search_service(
+    path: &Path,
+    base_url: &str,
+    api_key: &str,
+) -> Result<(), AppError> {
+    let original = fs::read_to_string(path).unwrap_or_default();
+    let mut document = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| AppError::Config("Invalid Kimi Code TOML configuration".into()))?;
+    if document.get("services").is_none() {
+        document["services"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let services = document["services"]
+        .as_table_mut()
+        .ok_or_else(|| AppError::Config("Invalid Kimi Code services table".into()))?;
+    if services.get("moonshot_search").is_none() {
+        services["moonshot_search"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let service = services["moonshot_search"]
+        .as_table_mut()
+        .ok_or_else(|| AppError::Config("Invalid Kimi Code search service".into()))?;
+    service["base_url"] = toml_edit::value(base_url);
+    service["api_key"] = toml_edit::value(api_key);
+    service.remove("oauth");
+    atomic_write_private(path, document.to_string().as_bytes())
+}
+
+/// Put back the node captured before [`set_search_service`].
+///
+/// `Some(Value::Null)` means the service did not exist then, so it is removed.
+pub(crate) fn restore_search_service(
+    path: &Path,
+    original: Option<&Value>,
+) -> Result<(), AppError> {
+    match original {
+        Some(Value::Null) | None => {
+            let before = read(path)?;
+            if before
+                .get("services")
+                .and_then(|services| services.get("moonshot_search"))
+                .is_none()
+            {
+                return Ok(());
+            }
+            let mut after = before.clone();
+            if let Some(services) = after.get_mut("services").and_then(Value::as_object_mut) {
+                services.remove("moonshot_search");
+            }
+            write(path, &before, &after)
+        }
+        Some(value) => {
+            let before = read(path)?;
+            let mut after = before.clone();
+            if after.get("services").is_none() {
+                after["services"] = json!({});
+            }
+            let services = after["services"]
+                .as_object_mut()
+                .ok_or_else(|| AppError::Config("Invalid Kimi Code services table".into()))?;
+            services.insert("moonshot_search".into(), value.clone());
+            write(path, &before, &after)
+        }
+    }
+}
+
+pub(crate) fn search_service(path: &Path) -> Result<Option<Value>, AppError> {
+    Ok(read(path)?
+        .get("services")
+        .and_then(|services| services.get("moonshot_search"))
+        .cloned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,5 +1454,56 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert!(update(&path, "custom", None, false).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn search_service_override_keeps_comments_and_restores_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let initial = "# keep this comment\ndefault_model = 'managed/k3'\n\n[providers.managed]\ntype = 'kimi'\nbase_url = 'https://api.kimi.com/coding/v1'\napi_key = ''\n\n[services.moonshot_search]\nbase_url = 'https://api.kimi.com/coding/v1/search'\napi_key = ''\n\n[services.moonshot_search.oauth]\nstorage = 'file'\nkey = 'oauth/kimi-code'\n\n[services.moonshot_fetch]\nbase_url = 'https://api.kimi.com/coding/v1/fetch'\napi_key = ''\n";
+        fs::write(&path, initial).unwrap();
+        let snapshot = search_service(&path).unwrap().expect("snapshot");
+
+        set_search_service(&path, "http://127.0.0.1:15723/search", "localtoken").unwrap();
+        let config = read(&path).unwrap();
+        assert_eq!(
+            config["services"]["moonshot_search"]["base_url"],
+            "http://127.0.0.1:15723/search"
+        );
+        assert_eq!(
+            config["services"]["moonshot_search"]["api_key"],
+            "localtoken"
+        );
+        assert!(config["services"]["moonshot_search"].get("oauth").is_none());
+        assert_eq!(
+            config["services"]["moonshot_fetch"]["base_url"],
+            "https://api.kimi.com/coding/v1/fetch"
+        );
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("# keep this comment"));
+
+        restore_search_service(&path, Some(&snapshot)).unwrap();
+        assert_eq!(search_service(&path).unwrap(), Some(snapshot));
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("# keep this comment"));
+    }
+
+    #[test]
+    fn restoring_a_missing_search_service_removes_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[providers.managed]\ntype='kimi'\napi_key=''\n[services.moonshot_fetch]\nbase_url='https://example.test/fetch'\n",
+        )
+        .unwrap();
+        set_search_service(&path, "http://127.0.0.1:1/search", "t").unwrap();
+        restore_search_service(&path, Some(&Value::Null)).unwrap();
+        assert!(search_service(&path).unwrap().is_none());
+        assert!(read(&path).unwrap()["services"]
+            .get("moonshot_fetch")
+            .is_some());
     }
 }

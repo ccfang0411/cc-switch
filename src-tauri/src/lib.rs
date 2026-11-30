@@ -779,6 +779,16 @@ pub fn run() {
 
             let app_state = AppState::new(db);
 
+            // Kimi 搜索代理：已启用则随应用启动，配置由用户在设置页写入。
+            {
+                let search_db = app_state.db.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = crate::services::kimi_search::auto_start(search_db).await {
+                        log::warn!("[KimiSearch] 启动失败: {error}");
+                    }
+                });
+            }
+
             // 设置 AppHandle 用于代理故障转移时的 UI 更新
             app_state.proxy_service.set_app_handle(app.handle().clone());
 
@@ -1823,6 +1833,12 @@ pub fn run() {
             commands::usage_sync_save_settings,
             commands::usage_sync_now,
             commands::usage_sync_forget_device,
+            // Kimi Code search proxy
+            commands::get_kimi_search_settings,
+            commands::save_kimi_search_settings,
+            commands::test_kimi_search,
+            commands::apply_kimi_search_config,
+            commands::restore_kimi_search_config,
             commands::rebuild_codex_usage,
             commands::get_session_usage_last_sync,
             commands::fetch_exchange_rates,

@@ -16,6 +16,7 @@ pub mod exchange_rate;
 pub mod exchange_rates;
 pub mod ip_diagnostics;
 pub mod kimi_oauth;
+pub mod kimi_search;
 pub mod mcp;
 pub mod mcp_connectivity;
 pub mod model_fetch;

@@ -44,6 +44,24 @@ const withJson = async <T>(request: Request): Promise<T> => {
 
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
+const KIMI_SEARCH_VIEW = {
+  enabled: true,
+  port: 15723,
+  backend: "deepseek",
+  maxResults: 10,
+  deepseekKeySource: "provider",
+  deepseekProviderId: "deepseek",
+  deepseekApiKeySet: false,
+  deepseekBaseUrl: "",
+  searxngBaseUrl: "",
+  tavilyApiKeySet: false,
+  running: true,
+  runningPort: 15723,
+  configApplied: false,
+  configPath: "/tmp/.kimi-code/config.toml",
+  error: null,
+};
+
 export const handlers = [
   http.post(`${TAURI_ENDPOINT}/fetch_models_dev`, () =>
     success(JSON.stringify({})),
@@ -651,6 +669,38 @@ export const handlers = [
     success(0),
   ),
   http.post(`${TAURI_ENDPOINT}/get_global_proxy_url`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_kimi_search_settings`, () =>
+    success(KIMI_SEARCH_VIEW),
+  ),
+  http.post(
+    `${TAURI_ENDPOINT}/save_kimi_search_settings`,
+    async ({ request }) => {
+      const { input } = await withJson<{ input: Record<string, unknown> }>(
+        request,
+      );
+      return success({
+        ...KIMI_SEARCH_VIEW,
+        ...input,
+        running: Boolean(input.enabled),
+        runningPort: input.enabled ? input.port : null,
+      });
+    },
+  ),
+  http.post(`${TAURI_ENDPOINT}/test_kimi_search`, () =>
+    success({ ok: true, elapsedMs: 1, results: [] }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/apply_kimi_search_config`, () =>
+    success({ ...KIMI_SEARCH_VIEW, configApplied: true }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/restore_kimi_search_config`, () =>
+    success({
+      ...KIMI_SEARCH_VIEW,
+      enabled: false,
+      running: false,
+      runningPort: null,
+      configApplied: false,
+    }),
+  ),
   http.post(
     `${TAURI_ENDPOINT}/get_proxy_config_for_app`,
     async ({ request }) => {

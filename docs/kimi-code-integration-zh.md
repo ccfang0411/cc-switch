@@ -55,6 +55,20 @@ Ollama、LM Studio 和 vLLM 预设使用各自的本地 OpenAI 兼容地址，�
 
 协议及存储格式依据：[官方 OAuth 实现](https://github.com/MoonshotAI/kimi-code/tree/44cdf8f4039e2ff20d3fe8a4e7868bd90fd786e1/packages/oauth/src)。
 
+## 搜索与抓取服务
+
+Kimi Code 的 WebSearch / WebFetch 使用 `[services.moonshot_search]` 与
+`[services.moonshot_fetch]` 两个服务节点，默认指向 `https://api.kimi.com/coding/v1/search`
+与 `/fetch`，用 Kimi 订阅的 OAuth 凭据鉴权。没有订阅时搜索返回 HTTP 403。
+
+CC Switch 的「Kimi 搜索代理」可以把搜索服务改到本机代理（`http://127.0.0.1:15723/search`），
+由代理转给 DeepSeek Search、SearXNG 或 Tavily，并把结果映射回 Kimi 期望的
+`search_results`。写入时会删除该节点的 `oauth`、写入本地令牌；恢复时把应用前的节点原样
+写回。抓取不需要改：Kimi 在远端抓取失败后会回退到本地 Readability 提取。
+
+代理设置与令牌存在 `~/.cc-switch/kimi-search.json`；详细的契约、后端映射和限制见
+`docs/kimi-search-proxy-zh.md`。
+
 ## 数据保留规则
 
 - 编辑供应商只修改对应的供应商节点和所属模型，保留其他供应商、全局设置、服务配置及未修改表的 TOML 注释。

@@ -39,6 +39,7 @@ import { AboutSection } from "@/components/settings/AboutSection";
 import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
+import { KimiSearchSection } from "@/components/settings/KimiSearchSection";
 import { IpDiagnostics } from "@/components/settings/IpDiagnostics";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
@@ -406,6 +407,15 @@ export function SettingsPage({
               <div className="rounded-panel border border-border bg-surface p-5">
                 <GlobalProxySettings />
               </div>
+            </SettingsBlock>
+            <SettingsBlock
+              title={t("settings.kimiSearch.title")}
+              help={{
+                title: t("settings.kimiSearch.title"),
+                body: t("settings.kimiSearch.description"),
+              }}
+            >
+              <KimiSearchSection />
             </SettingsBlock>
             <IpDiagnostics />
           </>

@@ -77,7 +77,21 @@
 - 相关代码：`scripts/build-branch.mjs`、`scripts/publish-update.mjs`、
   `src/components/settings/AboutSection.tsx`。
 
-## 7. 官方合并与验证
+## 7. Kimi Code 搜索代理（DeepSeek）
+
+- Kimi Code 的 WebSearch 默认请求 Moonshot 订阅的 `services.moonshot_search`；没有订阅时
+  返回 HTTP 403。CC Switch 新增「Kimi 搜索代理」：在本机 `127.0.0.1:15723` 复刻该契约，
+  默认转给 **DeepSeek Search API**（`POST /v1/tools/search`），因此不需要 Moonshot 订阅。
+- 支持三种后端：DeepSeek（使用已配置的 DeepSeek 供应商密钥，或手动 Key）、SearXNG、
+  Tavily；结果统一映射成 Kimi 需要的 `search_results`。
+- 设置页可保存、测试搜索、写入 Kimi 配置、恢复官方配置；写入只改
+  `[services.moonshot_search]`（删除 `oauth`），保留注释、其它服务和供应商。
+- 代理仅监听本机并用随机本地令牌校验；令牌与原服务快照存在
+  `~/.cc-switch/kimi-search.json`（0600，不进云同步）。
+- 代理只在 CC Switch 运行时可用，修改后需重启 Kimi Code。
+- 详细说明见 `docs/kimi-search-proxy-zh.md`。
+
+## 8. 官方合并与验证
 
 - 当前构建以官方 v4.0.43 为基线，保留 Kimi 私有路由、用量账本、OSS 和多终端能力。
 - 数据库 schema v30 兼容官方 v28 和旧私有 v28/v29：补齐 MCP/Skills 的 CodeBuddy 开关、Kimi 代理表约束和配置行；保留 v29 的多终端用量、设备标识和去重回执。打开旧库与导入旧 SQL 走同一迁移。
