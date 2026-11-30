@@ -855,7 +855,7 @@ pub fn start_worker(db: Arc<Database>) {
 mod tests {
     use super::*;
 
-    fn insert_local(
+    pub(super) fn insert_local(
         db: &Database,
         request_id: &str,
         model: &str,
@@ -997,6 +997,7 @@ mod tests {
 }
 #[cfg(test)]
 mod aggregation_tests {
+    use super::tests::insert_local;
     use super::*;
 
     fn detail(request_id: &str, created_at: i64) -> SnapshotDetail {
@@ -1049,6 +1050,81 @@ mod aggregation_tests {
             total_cost_usd: "0.00005".to_string(),
             avg_latency_ms: 1000,
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sql_import_keeps_peer_receipts_and_later_sync_counts_once() -> Result<(), AppError> {
+        let home = tempfile::tempdir().expect("isolated home");
+        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", home.path());
+        let config_dir = home.path().join(".cc-switch");
+        std::fs::create_dir_all(&config_dir).expect("isolated config dir");
+        std::fs::File::create(config_dir.join("cc-switch.db")).expect("isolated database sentinel");
+        let a = Database::memory()?;
+        let mut b = Database::init()?;
+        let device_a = ensure_device(&a)?;
+        let device_b = ensure_device(&b)?;
+        assert_ne!(device_a.id, device_b.id);
+        let now = chrono::Utc::now().timestamp();
+        insert_local(&a, "a-1", "deepseek-flash", now)?;
+        insert_local(&a, "a-2", "deepseek-flash", now + 1)?;
+        insert_local(&b, "b-1", "deepseek-flash", now + 2)?;
+        for db in [&a, &b] {
+            lock_conn!(db.conn)
+                .execute("UPDATE proxy_request_logs SET total_cost_usd='0.125'", [])?;
+        }
+        let make_peer = |db: &Database| -> Result<PeerDownload, AppError> {
+            let (manifest, compressed) = build_snapshot(db, &device_a)?;
+            let snapshot = serde_json::from_slice(&gunzip(&compressed)?)
+                .map_err(|e| AppError::Message(e.to_string()))?;
+            Ok(PeerDownload {
+                device_id: device_a.id.clone(),
+                device_name: device_a.name.clone(),
+                snapshot_sha256: manifest.snapshot_sha256,
+                etag: None,
+                snapshot,
+                detail_cutoff_date: manifest.detail_cutoff_date,
+            })
+        };
+        let peer = make_peer(&a)?;
+        assert_eq!(import_peer(&b, &peer)?.0, 2);
+        let baseline = b.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(baseline.total_requests, 3);
+        assert_eq!(
+            (baseline.total_input_tokens, baseline.total_output_tokens),
+            (30, 60)
+        );
+        assert_eq!(baseline.total_cost.parse::<f64>().unwrap(), 0.375);
+        let sql = a.export_sql_string()?;
+        for _ in 0..2 {
+            b.import_sql_string(&sql)?;
+            assert_eq!(ensure_device(&b)?.id, device_b.id);
+            assert_eq!(import_peer(&b, &peer)?.0, 0);
+            let after = b.get_usage_summary(None, None, None, None, None)?;
+            assert_eq!(after.total_requests, 3);
+            assert_eq!(after.total_input_tokens, baseline.total_input_tokens);
+            assert_eq!(after.total_output_tokens, baseline.total_output_tokens);
+            assert_eq!(after.total_cost, baseline.total_cost);
+        }
+        drop(b);
+        b = Database::init()?;
+        assert_eq!(ensure_device(&b)?.id, device_b.id);
+        assert_eq!(import_peer(&b, &peer)?.0, 0);
+        assert_eq!(
+            b.get_usage_summary(None, None, None, None, None)?
+                .total_requests,
+            3
+        );
+        let (manifest, _) = build_snapshot(&b, &device_b)?;
+        assert_eq!(manifest.detail_count, 1);
+        insert_local(&a, "a-3", "deepseek-flash", now + 3)?;
+        assert_eq!(import_peer(&b, &make_peer(&a)?)?.0, 1);
+        assert_eq!(
+            b.get_usage_summary(None, None, None, None, None)?
+                .total_requests,
+            4
+        );
+        Ok(())
     }
 
     #[test]

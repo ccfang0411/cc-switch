@@ -130,11 +130,11 @@ fn private_v29_sql_restore_preserves_peer_data_and_repairs_app_flags() -> Result
             INSERT INTO session_usage_dedup VALUES ('peer_usage','peer:peerA:r','peer:peerA:r',1);
             INSERT INTO usage_sync_peer_state(device_id,manifest_hash) VALUES ('peerA','saved');")?;
     }
-    let dump = source.export_sql_string()?;
+    let dump = Database::dump_sql(&source.snapshot_to_memory()?, &[])?;
     for pass in 0..2 {
         let db = Database::init()?;
         if pass == 0 {
-            db.import_sql_string(&dump)?;
+            db.import_sql_string_inner(&dump, &[])?;
         }
         let mcp = db.get_all_mcp_servers()?;
         let skills = db.get_all_installed_skills()?;
@@ -828,7 +828,7 @@ fn sql_file_api_round_trips_existing_export_behavior() -> Result<(), AppError> {
         [],
         |row| row.get(0),
     )?;
-    assert!(request_exists, "文件 API 必须完整恢复导出数据");
+    assert!(!request_exists, "SQL 配置备份不得恢复源设备的用量");
     Ok(())
 }
 
@@ -1457,7 +1457,7 @@ fn multi_row_dump_round_trips_special_values() -> Result<(), AppError> {
 
 #[test]
 #[serial]
-fn full_sql_backup_still_round_trips_session_cursors() -> Result<(), AppError> {
+fn sql_backup_preserves_target_session_cursors() -> Result<(), AppError> {
     let _test_home = TestHomeGuard::new();
     let source = Database::memory()?;
     {
@@ -1473,6 +1473,10 @@ fn full_sql_backup_still_round_trips_session_cursors() -> Result<(), AppError> {
 
     let sql = source.export_sql_string()?;
     let target = Database::memory()?;
+    {
+        let conn = crate::database::lock_conn!(target.conn);
+        conn.execute("INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at) VALUES ('/target/session.jsonl', 44, 55, 66)", [])?;
+    }
     target.import_sql_string(&sql)?;
 
     let conn = crate::database::lock_conn!(target.conn);
@@ -1482,10 +1486,7 @@ fn full_sql_backup_still_round_trips_session_cursors() -> Result<(), AppError> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    assert_eq!(
-        cursor,
-        ("/local/sessions/manual-backup.jsonl".into(), 11, 22, 33,)
-    );
+    assert_eq!(cursor, ("/target/session.jsonl".into(), 44, 55, 66,));
     Ok(())
 }
 
@@ -2666,5 +2667,89 @@ fn maintenance_prunes_logs_even_when_backup_destination_is_invalid() -> Result<(
     let rollups: i64 =
         conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |r| r.get(0))?;
     assert_eq!((logs, rollups), (0, 1));
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn config_sql_preserves_target_usage_for_old_and_new_backups() -> Result<(), AppError> {
+    let _home = TestHomeGuard::new();
+    let source = Database::memory()?;
+    let target = Database::memory()?;
+    {
+        let conn = source.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO providers(id,app_type,name,settings_config,meta) VALUES ('source','claude','Source','{}','{}');
+            INSERT INTO usage_sync_device(id,name,created_at) VALUES ('device-a','A',1);
+            INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,latency_ms,status_code,created_at,source_device_id) VALUES ('a-request','source','kimi','model',1,200,1,'');
+            INSERT INTO session_usage_dedup(data_source,request_id,semantic_id,has_entry_id) VALUES ('kimi_session','a-request','a-request',1);")?;
+    }
+    {
+        let conn = target.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO usage_sync_device(id,name,created_at) VALUES ('device-b','B',1);
+            INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,latency_ms,status_code,created_at,source_device_id) VALUES ('peer:device-a:a-request','source','kimi','model',1,200,1,'device-a');
+            INSERT INTO session_usage_dedup(data_source,request_id,semantic_id,has_entry_id) VALUES ('peer_usage','peer:device-a:a-request','peer:device-a:a-request',1);
+            INSERT INTO usage_sync_peer_state(device_id,manifest_hash) VALUES ('device-a','saved');")?;
+    }
+    let old = Database::dump_sql(&source.snapshot_to_memory()?, &[])?;
+    let new = source.export_sql_string()?;
+    assert!(!new.starts_with(super::CC_SWITCH_SQL_EXPORT_HEADER));
+    assert!(!new.contains("a-request"));
+    let empty_target = Database::memory()?;
+    empty_target.import_sql_string(&old)?;
+    {
+        let conn = empty_target.conn.lock().unwrap();
+        for table in super::USAGE_TABLES {
+            let count: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(
+                count, 0,
+                "legacy data leaked into empty target table {table}"
+            );
+        }
+    }
+    for sql in [&old, &new, &old] {
+        target.import_sql_string(sql)?;
+        let conn = target.conn.lock().unwrap();
+        let state: (String, i64, i64, String) = conn.query_row("SELECT
+            (SELECT id FROM usage_sync_device),
+            (SELECT count(*) FROM proxy_request_logs WHERE request_id='peer:device-a:a-request' AND source_device_id='device-a'),
+            (SELECT count(*) FROM session_usage_dedup WHERE request_id='peer:device-a:a-request'),
+            (SELECT manifest_hash FROM usage_sync_peer_state WHERE device_id='device-a')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        assert_eq!(state, ("device-b".into(), 1, 1, "saved".into()));
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_legacy_sql_is_filtered_without_using_live_database() -> Result<(), AppError> {
+    let source = Database::memory()?;
+    {
+        let conn = source.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO providers(id,app_type,name,settings_config,meta) VALUES ('source','kimi','A; ''quoted''','{}','{}');
+            INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,latency_ms,status_code,created_at) VALUES ('usage-sentinel','source','kimi','model',1,200,1);")?;
+    }
+    let legacy = Database::dump_sql(&source.snapshot_to_memory()?, &[])?;
+    let filtered = Database::filter_sql_for_backup(&legacy)?;
+    assert!(!filtered.contains("usage-sentinel"));
+    assert!(filtered.contains("A; ''quoted''"));
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(&filtered)?;
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT name FROM providers WHERE id='source'", [], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "A; 'quoted'"
+    );
+    assert!(Database::filter_sql_for_backup(
+        legacy.trim_end_matches("COMMIT;\nPRAGMA foreign_keys=ON;\n")
+    )
+    .is_err());
     Ok(())
 }

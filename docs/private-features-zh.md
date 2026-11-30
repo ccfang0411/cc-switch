@@ -60,6 +60,7 @@
   下载并导入，便于 A 主机上传、B 主机恢复。
 - 备份对象使用私有 ACL；支持 OSS 虚拟主机风格、`.aliyuncs.com.cn`、内网和加速 Endpoint，
   对不匹配的 Endpoint 收紧校验和错误提示。
+- SQL 备份不包含用量统计；导入时保留目标设备的本地及多终端用量、设备标识和去重记录。历史全量 SQL 上传前会过滤用量；本地 `.db` 安全备份仍为全量快照。
 - SQL 备份包含数据库内的供应商配置和密钥，因此只保存为私有对象。
 - 相关代码：`src-tauri/src/services/oss_backup.rs`、`src-tauri/src/services/s3.rs`。
 

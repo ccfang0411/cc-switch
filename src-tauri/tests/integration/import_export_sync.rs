@@ -687,3 +687,81 @@ fn import_sql_accepts_cc_switch_exported_backup() {
         "imported providers should contain test-provider"
     );
 }
+#[test]
+fn sql_export_omits_usage_rows_behind_the_config_header() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let export_path = home.join("config-only.sql");
+    state
+        .db
+        .export_sql(&export_path)
+        .expect("export should succeed");
+    let content = fs::read_to_string(&export_path).expect("read exported file");
+    assert!(
+        content.starts_with("-- CC Switch 配置 SQL 导出 v2"),
+        "manual backups must advertise the configuration-only format"
+    );
+    for table in [
+        "proxy_request_logs",
+        "usage_daily_rollups",
+        "session_usage_dedup",
+        "session_log_sync",
+        "usage_sync_device",
+        "usage_sync_peer_state",
+        "usage_pricing_repairs",
+    ] {
+        assert!(
+            !content.contains(&format!("INSERT INTO \"{table}\"")),
+            "usage table {table} must not carry rows into the backup"
+        );
+    }
+}
+
+#[test]
+fn import_sql_drops_usage_rows_from_legacy_full_backups() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let export_path = home.join("legacy-source.sql");
+    state
+        .db
+        .export_sql(&export_path)
+        .expect("export should succeed");
+    let exported = fs::read_to_string(&export_path).expect("read exported file");
+    let legacy = exported
+        .replacen(
+            "-- CC Switch 配置 SQL 导出 v2",
+            "-- CC Switch SQLite 导出",
+            1,
+        )
+        .replacen(
+            "COMMIT;",
+            "INSERT INTO \"proxy_request_logs\" (\"request_id\", \"provider_id\", \"app_type\", \"model\", \"latency_ms\", \"status_code\", \"created_at\") VALUES ('legacy-usage', 'p', 'kimi', 'm', 1, 200, 1);\nCOMMIT;",
+            1,
+        )
+        .replacen(
+            "DELETE FROM sqlite_sequence;",
+            "DELETE FROM sqlite_sequence;\nINSERT INTO sqlite_sequence (name, seq) VALUES ('proxy_request_logs', 9);",
+            1,
+        );
+    let legacy_path = home.join("legacy-full.sql");
+    fs::write(&legacy_path, legacy).expect("write legacy backup");
+
+    state
+        .db
+        .import_sql(&legacy_path)
+        .expect("legacy backup should still import its configuration");
+    let summary = state
+        .db
+        .get_usage_summary(None, None, None, None, None)
+        .expect("read usage summary");
+    assert_eq!(
+        summary.total_requests, 0,
+        "usage rows from an old full backup must not be imported"
+    );
+}

@@ -137,7 +137,11 @@ pub(crate) fn sql_bytes(db: &Database, file: Option<&Path>) -> Result<Vec<u8>, A
         file.take((MAX_SQL_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|e| AppError::io(path, e))?;
-        bytes
+        if bytes.is_empty() || bytes.len() > MAX_SQL_BYTES {
+            return Err(invalid("SQL 备份文件须非空且不超过 128 MiB"));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid("SQL 文件须使用 UTF-8 编码"))?;
+        Database::filter_sql_for_backup(text)?.into_bytes()
     } else {
         db.export_sql_string()?.into_bytes()
     };
@@ -368,9 +372,21 @@ mod tests {
         assert_eq!(count, 5);
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("selected.sql");
-        let sql = b"SELECT 'backup only; never execute';";
-        std::fs::write(&file, sql).unwrap();
-        assert_eq!(sql_bytes(&db, Some(&file)).unwrap(), sql);
+        std::fs::write(&file, &exported).unwrap();
+        let filtered = sql_bytes(&db, Some(&file)).unwrap();
+        let selected = rusqlite::Connection::open_in_memory().unwrap();
+        selected
+            .execute_batch(std::str::from_utf8(&filtered).unwrap())
+            .unwrap();
+        assert_eq!(
+            selected
+                .query_row("SELECT COUNT(*) FROM proxy_config", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+        std::fs::write(&file, b"SELECT 'backup only; never execute';").unwrap();
+        assert!(sql_bytes(&db, Some(&file)).is_err());
         std::fs::write(&file, []).unwrap();
         assert!(sql_bytes(&db, Some(&file)).is_err());
         assert!(sql_bytes(&db, Some(&directory.path().join("backup.db"))).is_err());
@@ -386,11 +402,17 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn oss_backup_uploads_private_sql_and_rejects_corrupt_readback() {
         use axum::{body::Bytes, extract::State, http::HeaderMap, routing::put, Router};
         use std::sync::{Arc, Mutex};
 
         type StoredBody = Arc<Mutex<(Vec<u8>, bool)>>;
+        let home = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", home.path());
+        let config_dir = home.path().join(".cc-switch");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::File::create(config_dir.join("cc-switch.db")).unwrap();
 
         for corrupt in [false, true] {
             let stored = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
@@ -429,10 +451,53 @@ mod tests {
                 access_key_id: "testId".into(),
                 secret_access_key: "testSecret".into(),
             };
-            let sql = b"SELECT 'SQL backup';".to_vec();
+            let db = Database::memory().unwrap();
+            let exported = db.export_sql_string().unwrap().replace(
+                "-- CC Switch 配置 SQL 导出 v2",
+                "-- CC Switch SQLite 导出",
+            ).replace(
+                "COMMIT;",
+                "INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,latency_ms,status_code,created_at) VALUES ('private-usage','p','kimi','model',1,200,1);\nCOMMIT;",
+            );
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join("source.sql");
+            std::fs::write(&file, exported).unwrap();
+            let sql = sql_bytes(&db, Some(&file)).unwrap();
+            assert!(!String::from_utf8_lossy(&sql).contains("private-usage"));
             let result = upload_to(&creds, "backup.sql", sql.clone()).await;
             assert_eq!(result.is_err(), corrupt);
             assert_eq!(stored.lock().unwrap().0, sql);
+            if !corrupt {
+                let (downloaded, _) = s3::get_object(&creds, "backup.sql", MAX_SQL_BYTES)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let target = Database::memory().unwrap();
+                {
+                    let conn = target.conn.lock().unwrap();
+                    conn.execute("INSERT INTO usage_sync_device(id,name,created_at) VALUES ('target-b','B',1)", []).unwrap();
+                    conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,latency_ms,status_code,created_at) VALUES ('local-b','p','kimi','model',1,200,1)", []).unwrap();
+                }
+                target
+                    .import_sql_string(std::str::from_utf8(&downloaded).unwrap())
+                    .unwrap();
+                let conn = target.conn.lock().unwrap();
+                assert_eq!(
+                    conn.query_row("SELECT id FROM usage_sync_device", [], |r| r
+                        .get::<_, String>(0))
+                        .unwrap(),
+                    "target-b"
+                );
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id='local-b'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
             assert!(
                 stored.lock().unwrap().1,
                 "the private ACL must be signed and sent"
@@ -500,7 +565,7 @@ mod tests {
         let bytes = download(&settings, &entries[0].key).await.unwrap();
         assert!(String::from_utf8(bytes)
             .unwrap()
-            .starts_with("-- CC Switch SQLite 导出"));
+            .starts_with("-- CC Switch"));
         println!("downloaded {}", entries[0].oss_path);
     }
 

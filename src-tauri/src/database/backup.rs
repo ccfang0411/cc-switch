@@ -17,6 +17,17 @@ use std::time::{Duration, Instant};
 use tempfile::{Builder, NamedTempFile};
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
+const CONFIG_SQL_EXPORT_HEADER: &str = "-- CC Switch 配置 SQL 导出 v2";
+
+const USAGE_TABLES: &[&str] = &[
+    "proxy_request_logs",
+    "usage_daily_rollups",
+    "session_usage_dedup",
+    "session_log_sync",
+    "usage_sync_device",
+    "usage_sync_peer_state",
+    "usage_pricing_repairs",
+];
 
 /// SQL 导入允许的最大体积（与云同步产物上限保持一致，防止超大文件触发 OOM）。
 const MAX_SQL_IMPORT_BYTES: u64 = crate::services::sync_protocol::MAX_SYNC_ARTIFACT_BYTES;
@@ -178,7 +189,13 @@ pub struct BackupEntry {
     pub created_at: String, // ISO 8601
 }
 
+mod sql_filter;
+
 impl Database {
+    pub(crate) fn filter_sql_for_backup(sql: &str) -> Result<String, AppError> {
+        sql_filter::filter(sql)
+    }
+
     fn replace_from_staging(
         &self,
         source: &Connection,
@@ -203,10 +220,11 @@ impl Database {
         Self::configure_connection(destination)
     }
 
-    /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
+    /// 导出配置，保留用量表结构但不包含用量数据。
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, &[])
+        let sql = Self::dump_sql(&snapshot, USAGE_TABLES)?;
+        Ok(sql.replacen(CC_SWITCH_SQL_EXPORT_HEADER, CONFIG_SQL_EXPORT_HEADER, 1))
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
@@ -242,7 +260,7 @@ impl Database {
 
     /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, &[])
+        self.import_sql_string_inner(sql_raw, USAGE_TABLES)
     }
 
     /// Import SQL generated for sync, then restore local-only tables from the
@@ -370,6 +388,15 @@ impl Database {
             let backup_path =
                 Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
             if !preserve_tables.is_empty() {
+                if preserve_tables == USAGE_TABLES {
+                    for table in USAGE_TABLES {
+                        if !Self::table_exists(&main_conn, table)?
+                            || !Self::table_exists(&temp_conn, table)?
+                        {
+                            return Err(AppError::Database(format!("无法保留本机用量表: {table}")));
+                        }
+                    }
+                }
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
             }
             self.replace_from_staging(&temp_conn, &mut main_conn, "替换主数据库")?;
@@ -415,7 +442,9 @@ impl Database {
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
         let trimmed = sql.trim_start();
-        if trimmed.starts_with(CC_SWITCH_SQL_EXPORT_HEADER) {
+        if trimmed.starts_with(CC_SWITCH_SQL_EXPORT_HEADER)
+            || trimmed.starts_with(CONFIG_SQL_EXPORT_HEADER)
+        {
             return Ok(());
         }
 
@@ -1000,7 +1029,7 @@ impl Database {
 
         // 导出数据
         for table in tables {
-            if skip_tables.iter().any(|t| *t == table) {
+            if skip_tables.iter().any(|t| t.eq_ignore_ascii_case(&table)) {
                 continue;
             }
             let columns = Self::get_table_columns(conn, &table)?;
@@ -1103,7 +1132,10 @@ impl Database {
             let table: String = row
                 .get(0)
                 .map_err(|e| AppError::Database(format!("解析 AUTOINCREMENT 表名失败: {e}")))?;
-            if skip_tables.iter().any(|skipped| *skipped == table) {
+            if skip_tables
+                .iter()
+                .any(|skipped| skipped.eq_ignore_ascii_case(&table))
+            {
                 continue;
             }
             let sequence = row
