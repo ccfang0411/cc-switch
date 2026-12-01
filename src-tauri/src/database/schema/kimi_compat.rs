@@ -4,12 +4,10 @@ use rusqlite::{params, Connection};
 use serde_json::Value;
 
 pub(super) fn migrate(conn: &Connection) -> Result<(), AppError> {
+    ensure_app_columns(conn)?;
     for table in ["mcp_servers", "skills"] {
         if !Database::table_exists(conn, table)? {
             continue;
-        }
-        for column in ["enabled_kimi", "enabled_agy"] {
-            Database::add_column_if_missing(conn, table, column, "BOOLEAN NOT NULL DEFAULT 0")?;
         }
         if Database::has_column(conn, table, "enabled_kimicode")? {
             conn.execute(&format!("UPDATE {table} SET enabled_kimi = CASE WHEN enabled_kimi OR enabled_kimicode THEN 1 ELSE 0 END"), [])?;
@@ -30,6 +28,18 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), AppError> {
         return Err(AppError::Database(
             "Kimi compatibility migration found invalid foreign keys".into(),
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_app_columns(conn: &Connection) -> Result<(), AppError> {
+    for table in ["mcp_servers", "skills"] {
+        if !Database::table_exists(conn, table)? {
+            continue;
+        }
+        for column in ["enabled_kimi", "enabled_agy"] {
+            Database::add_column_if_missing(conn, table, column, "BOOLEAN NOT NULL DEFAULT 0")?;
+        }
     }
     Ok(())
 }
@@ -78,7 +88,10 @@ fn extend_proxy_check(conn: &Connection) -> Result<(), AppError> {
         }
         return Ok(());
     };
-    if capture[1].split(',').any(|value| value.trim() == "'kimi'") {
+    if ["'kimi'", "'kimicode'", "'agy'"]
+        .iter()
+        .all(|app| capture[1].split(',').any(|value| value.trim() == *app))
+    {
         return Ok(());
     }
     let header = regex::Regex::new(r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"proxy_config"|`proxy_config`|\[proxy_config\]|proxy_config)\s*\("#).expect("constant regex");
@@ -87,7 +100,10 @@ fn extend_proxy_check(conn: &Connection) -> Result<(), AppError> {
             "Unrecognized proxy_config definition; refusing a lossy migration".into(),
         ));
     }
-    let allowed = format!("CHECK (app_type IN ({}, 'kimi', 'kimicode'))", &capture[1]);
+    let allowed = format!(
+        "CHECK (app_type IN ({}, 'kimi', 'kimicode', 'agy'))",
+        &capture[1]
+    );
     let sql = check.replace(&sql, allowed.as_str());
     let sql = header.replace(&sql, "CREATE TABLE _ccs_proxy_v28 (");
     let objects = {

@@ -67,6 +67,8 @@ pub struct VisibleApps {
     pub workbuddy: bool,
     #[serde(default = "default_true")]
     pub codebuddy: bool,
+    #[serde(default = "default_true")]
+    pub zcode: bool,
 }
 
 impl Default for VisibleApps {
@@ -89,6 +91,7 @@ impl Default for VisibleApps {
             copilot: true,
             workbuddy: true,
             codebuddy: true,
+            zcode: true,
         }
     }
 }
@@ -114,6 +117,7 @@ impl VisibleApps {
             AppType::Copilot => self.copilot,
             AppType::WorkBuddy => self.workbuddy,
             AppType::Codebuddy => self.codebuddy,
+            AppType::ZCode => self.zcode,
         }
     }
 }
@@ -566,7 +570,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub enable_local_proxy: bool,
     /// 是否在主页面显示 Stack 模式开关（默认关闭）。和 `enable_local_proxy` 二选一，只影响
-    /// Claude Code、Codex：它们的开关换成 Stack 模式开关，其余应用仍显示路由开关。
+    /// 有聚合模式的应用（能力表 `stack`）：它们的开关换成 Stack 模式开关，其余应用仍显示路由开关。
     #[serde(default)]
     pub enable_stack_mode: bool,
     /// User has confirmed the local proxy first-run notice
@@ -714,6 +718,9 @@ pub struct AppSettings {
     /// DeepSeek Harness 主目录（相当于 `DSH_HOME`，优先于环境变量）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsh_config_dir: Option<String>,
+    /// ZCode 配置根目录（相当于 `~/.zcode`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zcode_config_dir: Option<String>,
 
     // ===== 当前供应商 ID（设备级）=====
     /// 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
@@ -753,6 +760,9 @@ pub struct AppSettings {
     /// 当前 GitHub Copilot CLI 供应商 ID（卡片只用于打开终端，保持结构一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_provider_copilot: Option<String>,
+    /// 当前 ZCode 供应商 ID（本地存储，保持结构一致）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_provider_zcode: Option<String>,
 
     // ===== 本地路由（设备级）=====
     /// 写给客户端的代理主机（IP 或主机名），空/未设时按监听地址推（`0.0.0.0` → `127.0.0.1`）。
@@ -881,6 +891,7 @@ impl Default for AppSettings {
             kimi_config_dir: None,
             omp_config_dir: None,
             dsh_config_dir: None,
+            zcode_config_dir: None,
             current_provider_claude: None,
             current_provider_claude_desktop: None,
             current_provider_codex: None,
@@ -892,6 +903,7 @@ impl Default for AppSettings {
             current_provider_kimi: None,
             current_provider_agy: None,
             current_provider_copilot: None,
+            current_provider_zcode: None,
             proxy_client_host: None,
             skill_sync_method: SyncMethod::default(),
             skill_storage_location: SkillStorageLocation::default(),
@@ -936,6 +948,7 @@ impl AppSettings {
             &mut self.kimi_config_dir,
             &mut self.omp_config_dir,
             &mut self.dsh_config_dir,
+            &mut self.zcode_config_dir,
         ] {
             *dir = dir
                 .as_deref()
@@ -1405,6 +1418,7 @@ pub fn get_override_dir(app: &AppType) -> Option<PathBuf> {
         AppType::Omp => &settings.omp_config_dir,
         AppType::Dsh => &settings.dsh_config_dir,
         AppType::Kimi => &settings.kimi_config_dir,
+        AppType::ZCode => &settings.zcode_config_dir,
         AppType::ClaudeDesktop
         | AppType::Mcode
         | AppType::Agy
@@ -1413,6 +1427,14 @@ pub fn get_override_dir(app: &AppType) -> Option<PathBuf> {
         | AppType::WorkBuddy => return None,
     };
     dir.as_deref().map(resolve_override_path)
+}
+
+/// ZCode 配置根目录覆盖（相当于 `~/.zcode`）
+pub fn get_zcode_override_dir() -> Option<PathBuf> {
+    read_settings()
+        .zcode_config_dir
+        .as_deref()
+        .map(resolve_override_path)
 }
 
 pub fn preserve_codex_official_auth_on_switch() -> bool {
@@ -1477,6 +1499,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
         AppType::Kimi => settings.current_provider_kimi.clone(),
         AppType::Agy => settings.current_provider_agy.clone(),
         AppType::Copilot => settings.current_provider_copilot.clone(),
+        AppType::ZCode => settings.current_provider_zcode.clone(),
         AppType::Pi
         | AppType::Mcode
         | AppType::Dsh
@@ -1504,6 +1527,7 @@ pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), 
         AppType::Kimi => settings.current_provider_kimi = id_owned.clone(),
         AppType::Agy => settings.current_provider_agy = id_owned.clone(),
         AppType::Copilot => settings.current_provider_copilot = id_owned.clone(),
+        AppType::ZCode => settings.current_provider_zcode = id_owned.clone(),
         AppType::Pi
         | AppType::Mcode
         | AppType::Dsh

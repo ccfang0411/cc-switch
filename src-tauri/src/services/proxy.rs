@@ -166,7 +166,7 @@ impl ProxyService {
     /// 各应用是否处于代理模式（读设备本地的模式状态，不读会随云同步的
     /// `proxy_config.enabled`）。
     pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
-        let [claude, codex, gemini, grokbuild, claude_desktop, kimi] =
+        let [claude, codex, gemini, grokbuild, claude_desktop, kimi, agy] =
             crate::mode::current::proxy_flags([
                 AppType::Claude,
                 AppType::Codex,
@@ -174,6 +174,7 @@ impl ProxyService {
                 AppType::GrokBuild,
                 AppType::ClaudeDesktop,
                 AppType::Kimi,
+                AppType::Agy,
             ]);
         Ok(ProxyTakeoverStatus {
             claude,
@@ -182,6 +183,7 @@ impl ProxyService {
             grokbuild,
             claude_desktop,
             kimi,
+            agy,
         })
     }
 
@@ -286,6 +288,10 @@ impl ProxyService {
                 Err(_) => false,
             },
             AppType::Kimi => crate::kimi_config::live_has_proxy_placeholder(),
+            AppType::Agy => Self::read_agy_live().is_some_and(|config| {
+                config.pointer("/gateway/apiKey").and_then(Value::as_str)
+                    == Some(PROXY_TOKEN_PLACEHOLDER)
+            }),
             _ => false,
         }
     }
@@ -305,6 +311,8 @@ impl ProxyService {
                     .and_then(Value::as_str)
                     == Some(PROXY_TOKEN_PLACEHOLDER)
             }
+            // agy 的行和 Gemini CLI 同形（`env.GEMINI_API_KEY`）
+            AppType::Agy => Self::is_gemini_live_taken_over(config),
             _ => false,
         }
     }
@@ -421,6 +429,12 @@ impl ProxyService {
 
         let env_map = read_gemini_env().map_err(|e| format!("读取 Gemini env 失败: {e}"))?;
         Ok(env_to_json(&env_map))
+    }
+
+    /// `~/.gemini/config/config.json`；没有或读不出来都当作没有。
+    fn read_agy_live() -> Option<Value> {
+        let text = std::fs::read_to_string(crate::agy_config::gateway_config_path()).ok()?;
+        serde_json::from_str(&text).ok()
     }
 
     fn read_grok_live(&self) -> Result<Value, String> {

@@ -109,7 +109,8 @@ impl Database {
             enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             enabled_pi BOOLEAN NOT NULL DEFAULT 0,
-            enabled_omp BOOLEAN NOT NULL DEFAULT 0
+            enabled_omp BOOLEAN NOT NULL DEFAULT 0,
+            enabled_zcode BOOLEAN NOT NULL DEFAULT 0
         )",
             [],
         )
@@ -145,6 +146,7 @@ impl Database {
             enabled_copilot BOOLEAN NOT NULL DEFAULT 0,
             enabled_workbuddy BOOLEAN NOT NULL DEFAULT 0,
             enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,
+            enabled_zcode BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             installed_at INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,
@@ -176,7 +178,7 @@ impl Database {
         // 8. Proxy Config 表（三行结构，app_type 主键）
         let new_proxy_table = !Self::table_exists(conn, "proxy_config")?;
         conn.execute("CREATE TABLE IF NOT EXISTS proxy_config (
-            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','kimi','kimicode')),
+            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','agy','kimi','kimicode')),
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
@@ -229,6 +231,15 @@ impl Database {
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests)
                 VALUES ('grokbuild', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
+                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                circuit_error_rate_threshold, circuit_min_requests)
+                VALUES ('agy', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
                 [],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -789,13 +800,27 @@ impl Database {
                         Self::set_user_version(conn, 28)?;
                     }
                     28 => {
-                        Self::migrate_v28_to_v29(conn)?;
+                        log::info!("迁移数据库从 v28 到 v29（MCP/Skills 添加 ZCode 支持）");
+                        for table in ["mcp_servers", "skills"] {
+                            if Self::table_exists(conn, table)? {
+                                Self::add_column_if_missing(
+                                    conn,
+                                    table,
+                                    "enabled_zcode",
+                                    "BOOLEAN NOT NULL DEFAULT 0",
+                                )?;
+                            }
+                        }
                         Self::set_user_version(conn, 29)?;
                     }
                     29 => {
-                        Self::ensure_codebuddy_schema(conn)?;
-                        kimi_compat::repair_proxy_config(conn)?;
+                        log::info!("迁移数据库从 v29 到 v30（添加 Antigravity 代理配置）");
+                        Self::migrate_v29_to_v30(conn)?;
                         Self::set_user_version(conn, 30)?;
+                    }
+                    30 => {
+                        Self::migrate_v30_to_v31(conn)?;
+                        Self::set_user_version(conn, 31)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1176,7 +1201,7 @@ impl Database {
         // 创建新表
         conn.execute("DROP TABLE IF EXISTS proxy_config_new", [])?;
         conn.execute("CREATE TABLE proxy_config_new (
-            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','kimi','kimicode')),
+            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','agy','kimi','kimicode')),
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
@@ -1730,6 +1755,25 @@ impl Database {
 
     /// v13 -> v14: allow Grok Build to own an independent proxy configuration row.
     fn migrate_v13_to_v14(conn: &Connection) -> Result<(), AppError> {
+        Self::rebuild_proxy_config_with_app(conn, "grokbuild")
+    }
+
+    /// v29 -> v30: Antigravity 的路由模式有了故障转移，要一行自己的代理配置。
+    fn migrate_v29_to_v30(conn: &Connection) -> Result<(), AppError> {
+        kimi_compat::repair_proxy_config(conn)?;
+        if Self::table_exists(conn, "proxy_config")? {
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (app_type) VALUES ('agy')",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 按最新的 CHECK（允许的应用清单）重建 `proxy_config`，保留已有的行，再补上 `app` 这一行
+    /// （取列默认值）。SQLite 改不了 CHECK，只能重建。新库也会在最新结构上把整条迁移链跑一遍，
+    /// 表里已经有后来才加的应用行，所以每次重建都用最新的清单，否则拷贝时会被旧 CHECK 拒掉。
+    fn rebuild_proxy_config_with_app(conn: &Connection, app: &str) -> Result<(), AppError> {
         if !Self::table_exists(conn, "proxy_config")? {
             return Ok(());
         }
@@ -1738,7 +1782,7 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute(
             "CREATE TABLE proxy_config_v14 (
-                app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','kimi','kimicode')),
+                app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','agy','kimi','kimicode')),
                 proxy_enabled INTEGER NOT NULL DEFAULT 0,
                 listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
                 listen_port INTEGER NOT NULL DEFAULT 15721,
@@ -1820,8 +1864,8 @@ impl Database {
         conn.execute("ALTER TABLE proxy_config_v14 RENAME TO proxy_config", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (app_type) VALUES ('grokbuild')",
-            [],
+            "INSERT OR IGNORE INTO proxy_config (app_type) VALUES (?1)",
+            [app],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -4178,6 +4222,31 @@ impl Database {
         Ok(false)
     }
 
+    /// Official and private v29/v30 used different schemas. Reconcile by structure.
+    fn migrate_v30_to_v31(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_codebuddy_schema(conn)?;
+        for table in ["mcp_servers", "skills"] {
+            if Self::table_exists(conn, table)? {
+                Self::add_column_if_missing(
+                    conn,
+                    table,
+                    "enabled_zcode",
+                    "BOOLEAN NOT NULL DEFAULT 0",
+                )?;
+            }
+        }
+        Self::migrate_v28_to_v29(conn)?;
+        kimi_compat::ensure_app_columns(conn)?;
+        kimi_compat::repair_proxy_config(conn)?;
+        if Self::table_exists(conn, "proxy_config")? {
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (app_type) VALUES ('agy')",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
     /// v28 -> v29：多终端用量维度 + DeepSeek 官方计价修复标记。
     fn migrate_v28_to_v29(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "proxy_request_logs")? {
@@ -4229,7 +4298,9 @@ impl Database {
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         // 日汇总加入来源设备维度；旧行全部是本机数据。
-        if Self::table_exists(conn, "usage_daily_rollups")? {
+        if Self::table_exists(conn, "usage_daily_rollups")?
+            && !Self::has_column(conn, "usage_daily_rollups", "source_device_id")?
+        {
             conn.execute(
                 "ALTER TABLE usage_daily_rollups RENAME TO usage_daily_rollups_v28",
                 [],
@@ -4335,6 +4406,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v31_preserves_private_device_rollups_and_proxy_settings() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch("
+            INSERT OR IGNORE INTO proxy_config (app_type, max_retries) VALUES ('kimi', 7);
+            UPDATE proxy_config SET max_retries = 7 WHERE app_type = 'kimi';
+            INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, source_device_id, total_cost_usd)
+            VALUES ('2026-12-01','kimi','p','m','','1.5'),
+                   ('2026-12-01','kimi','p','m','peer-A','2.5');
+            INSERT INTO mcp_servers (id, name, server_config, enabled_kimi) VALUES ('disabled', 'disabled', '{}', 0);
+            ALTER TABLE mcp_servers ADD COLUMN enabled_kimicode BOOLEAN DEFAULT 1;
+            PRAGMA user_version = 30;
+        ")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, 31);
+        let rows: Vec<(String, String)> = conn.prepare(
+            "SELECT source_device_id, total_cost_usd FROM usage_daily_rollups ORDER BY source_device_id"
+        )?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        assert_eq!(
+            rows,
+            vec![("".into(), "1.5".into()), ("peer-A".into(), "2.5".into())]
+        );
+        let retries: i64 = conn.query_row(
+            "SELECT max_retries FROM proxy_config WHERE app_type='kimi'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(retries, 7);
+        let enabled: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM mcp_servers WHERE enabled_kimi",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(enabled, 0);
+
+        for table in ["mcp_servers", "skills"] {
+            assert!(Database::has_column(&conn, table, "enabled_zcode")?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v31_upgrades_official_schema_and_preserves_proxy_columns() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch("
+            DROP TABLE proxy_config;
+            CREATE TABLE proxy_config (
+                app_type TEXT PRIMARY KEY CHECK(app_type IN ('claude','codex','gemini','grokbuild','agy')),
+                max_retries INTEGER DEFAULT 3,
+                custom_option TEXT DEFAULT 'preserved'
+            );
+            INSERT INTO proxy_config (app_type, max_retries) VALUES ('agy', 9);
+        ")?;
+        // Official v30 rollups have no device column in the primary key.
+        conn.execute_batch("
+            DROP TABLE usage_daily_rollups;
+            CREATE TABLE usage_daily_rollups (
+                date TEXT, app_type TEXT, provider_id TEXT, model TEXT,
+                request_model TEXT DEFAULT '', pricing_model TEXT DEFAULT '',
+                request_count INTEGER DEFAULT 0, success_count INTEGER DEFAULT 0,
+                input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+                cache_read_tokens INTEGER DEFAULT 0, cache_creation_tokens INTEGER DEFAULT 0,
+                input_token_semantics INTEGER DEFAULT 0, total_cost_usd TEXT DEFAULT '0',
+                avg_latency_ms INTEGER DEFAULT 0,
+                PRIMARY KEY (date,app_type,provider_id,model,request_model,pricing_model)
+            );
+            INSERT INTO usage_daily_rollups (date,app_type,provider_id,model,total_cost_usd) VALUES ('2026-12-01','agy','p','m','3.5');
+            PRAGMA user_version=30;
+        ")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, 31);
+        let preserved: (i64, String) = conn.query_row(
+            "SELECT max_retries,custom_option FROM proxy_config WHERE app_type='agy'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(preserved, (9, "preserved".into()));
+        conn.execute(
+            "INSERT INTO proxy_config (app_type) VALUES ('kimicode')",
+            [],
+        )?;
+        let cost: String = conn.query_row(
+            "SELECT total_cost_usd FROM usage_daily_rollups WHERE source_device_id=''",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(cost, "3.5");
+        Ok(())
+    }
+
+    #[test]
     fn migrate_v23_to_v24_preserves_existing_session_cursors() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
@@ -4414,6 +4578,51 @@ mod tests {
         )?;
         assert_eq!(log_default, 1);
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v29_to_v30_adds_agy_proxy_row_and_preserves_values() -> Result<(), AppError> {
+        // 造一个 v29 的表：CHECK 里没有 agy，没有 agy 这一行。
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        let ddl: String = conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'proxy_config'",
+            [],
+            |row| row.get(0),
+        )?;
+        conn.execute("DELETE FROM proxy_config WHERE app_type = 'agy'", [])?;
+        conn.execute("ALTER TABLE proxy_config RENAME TO proxy_config_old", [])?;
+        conn.execute(&ddl.replace(",'agy'", ""), [])?;
+        conn.execute(
+            "INSERT INTO proxy_config SELECT * FROM proxy_config_old",
+            [],
+        )?;
+        conn.execute("DROP TABLE proxy_config_old", [])?;
+        assert!(conn
+            .execute("INSERT INTO proxy_config (app_type) VALUES ('agy')", [])
+            .is_err());
+        conn.execute(
+            "UPDATE proxy_config SET auto_failover_enabled = 1, max_retries = 7 WHERE app_type = 'gemini'",
+            [],
+        )?;
+        Database::set_user_version(&conn, 29)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let agy: (i64, i64) = conn.query_row(
+            "SELECT enabled, auto_failover_enabled FROM proxy_config WHERE app_type = 'agy'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(agy, (0, 0));
+        let gemini: (i64, i64) = conn.query_row(
+            "SELECT auto_failover_enabled, max_retries FROM proxy_config WHERE app_type = 'gemini'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(gemini, (1, 7));
         Ok(())
     }
 
@@ -4665,6 +4874,37 @@ mod tests {
         Ok(())
     }
 
+    /// v28 库（CodeBuddy 已发布、还没有 ZCode）升级后两张表都有 `enabled_zcode`，
+    /// 已有行默认 0；全新库同样有这一列。
+    #[test]
+    fn zcode_migration_adds_enabled_zcode_to_v28_and_fresh_databases() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        for table in ["mcp_servers", "skills"] {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN enabled_zcode;"))?;
+        }
+        conn.execute_batch("INSERT INTO mcp_servers (id, name, server_config, enabled_codebuddy) VALUES ('m', 'm', '{\"command\":\"echo\"}', 1); INSERT INTO skills (id, name, directory, enabled_codebuddy) VALUES ('s', 's', 's', 1);")?;
+        Database::set_user_version(&conn, 28)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for (table, id) in [("mcp_servers", "m"), ("skills", "s")] {
+            let flags = conn.query_row(
+                &format!("SELECT enabled_codebuddy, enabled_zcode FROM {table} WHERE id = '{id}'"),
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            assert_eq!(flags, (1, 0), "{table}");
+        }
+
+        let fresh = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&fresh)?;
+        Database::apply_schema_migrations_on_conn(&fresh)?;
+        for table in ["mcp_servers", "skills"] {
+            assert!(Database::has_column(&fresh, table, "enabled_zcode")?);
+        }
+        Ok(())
+    }
+
     #[test]
     fn codebuddy_fresh_install_has_omp_dsh_and_codebuddy_columns() -> Result<(), AppError> {
         // Same path as `Database::init` on a brand-new file: create tables, then migrate from 0.
@@ -4672,7 +4912,6 @@ mod tests {
         Database::create_tables_on_conn(&conn)?;
         Database::apply_schema_migrations_on_conn(&conn)?;
         assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 30);
         assert!(Database::has_column(&conn, "mcp_servers", "enabled_omp")?);
         for table in ["mcp_servers", "skills"] {
             assert!(Database::has_column(&conn, table, "enabled_dsh")?);

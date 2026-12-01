@@ -369,7 +369,7 @@ mod tests {
         let count: i64 = restored
             .query_row("SELECT COUNT(*) FROM proxy_config", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, 5);
+        assert_eq!(count, 6);
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("selected.sql");
         std::fs::write(&file, &exported).unwrap();
@@ -383,7 +383,7 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM proxy_config", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
-            5
+            6
         );
         std::fs::write(&file, b"SELECT 'backup only; never execute';").unwrap();
         assert!(sql_bytes(&db, Some(&file)).is_err());

@@ -84,6 +84,7 @@ pub struct ProxyTakeoverStatus {
     pub claude_desktop: bool,
     #[serde(default)]
     pub kimi: bool,
+    pub agy: bool,
 }
 
 /// Provider健康状态

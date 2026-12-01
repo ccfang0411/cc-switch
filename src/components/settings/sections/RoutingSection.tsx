@@ -134,6 +134,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
     grokbuild: useProvidersQuery("grokbuild").data,
     kimi: useProvidersQuery("kimi").data,
     "claude-desktop": useProvidersQuery("claude-desktop").data,
+    agy: useProvidersQuery("agy").data,
   };
 
   const usingApps = ROUTE_MODE_APP_IDS.flatMap((app, index) => {

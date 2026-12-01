@@ -607,6 +607,7 @@ mod tests {
             key: "a".into(),
             route: true,
             model_ids: stack::kimi_model_ids("a", &provider),
+            unpublished: None,
         };
         let stacked =
             KimiProjection::proxy(&provider, "http://localhost/kimicode", &[member]).unwrap();

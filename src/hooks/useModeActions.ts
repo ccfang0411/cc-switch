@@ -16,6 +16,7 @@ const RESTART_TO_APPLY = new Set<AppId>([
   "grokbuild",
   "kimi",
   "claude-desktop",
+  "agy",
 ]);
 
 /** 进入 / 离开路由和聚合模式。两个方向都先在确认框里确认，出错由确认框就地显示。 */
@@ -55,13 +56,15 @@ export function useModeActions(app: AppId) {
         await refresh();
         toast.success(
           mode === "route"
-            ? // Desktop 的模型列表也换成了路由那家的，要重启才看得到
+            ? // Desktop 的模型列表也换成了路由那家的，要重启才看得到；Antigravity 的网关
+              // 设置 CLI 和桌面版都只在启动时读
               t("mode.toast.enteredRoute", {
                 app: appName,
                 provider: routeName ?? "",
-              }) + (app === "claude-desktop" ? restartHint : "")
+              }) +
+                (app === "claude-desktop" || app === "agy" ? restartHint : "")
             : t(
-                app === "claude-desktop"
+                app === "claude-desktop" || app === "agy"
                   ? "mode.toast.enteredStackDesktop"
                   : RESTART_TO_APPLY.has(app)
                     ? "mode.toast.enteredStack"
