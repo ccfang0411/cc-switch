@@ -110,7 +110,8 @@ impl Database {
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             enabled_pi BOOLEAN NOT NULL DEFAULT 0,
             enabled_omp BOOLEAN NOT NULL DEFAULT 0,
-            enabled_zcode BOOLEAN NOT NULL DEFAULT 0
+            enabled_zcode BOOLEAN NOT NULL DEFAULT 0,
+            enabled_qoder BOOLEAN NOT NULL DEFAULT 0
         )",
             [],
         )
@@ -147,6 +148,7 @@ impl Database {
             enabled_workbuddy BOOLEAN NOT NULL DEFAULT 0,
             enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,
             enabled_zcode BOOLEAN NOT NULL DEFAULT 0,
+            enabled_qoder BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             installed_at INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,
@@ -819,6 +821,7 @@ impl Database {
                         Self::set_user_version(conn, 30)?;
                     }
                     30 => {
+                        log::info!("迁移数据库从 v30 到 v31（MCP/Skills 添加 Qoder CLI 支持）");
                         Self::migrate_v30_to_v31(conn)?;
                         Self::set_user_version(conn, 31)?;
                     }
@@ -4233,6 +4236,12 @@ impl Database {
                     "enabled_zcode",
                     "BOOLEAN NOT NULL DEFAULT 0",
                 )?;
+                Self::add_column_if_missing(
+                    conn,
+                    table,
+                    "enabled_qoder",
+                    "BOOLEAN NOT NULL DEFAULT 0",
+                )?;
             }
         }
         Self::migrate_v28_to_v29(conn)?;
@@ -4901,6 +4910,36 @@ mod tests {
         Database::apply_schema_migrations_on_conn(&fresh)?;
         for table in ["mcp_servers", "skills"] {
             assert!(Database::has_column(&fresh, table, "enabled_zcode")?);
+        }
+        Ok(())
+    }
+
+    /// v30 库（还没有 Qoder）升级后两张表都有 `enabled_qoder`，已有行默认 0；全新库同样有这一列。
+    #[test]
+    fn qoder_migration_adds_enabled_qoder_to_v30_and_fresh_databases() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        for table in ["mcp_servers", "skills"] {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN enabled_qoder;"))?;
+        }
+        conn.execute_batch("INSERT INTO mcp_servers (id, name, server_config, enabled_zcode) VALUES ('m', 'm', '{\"command\":\"echo\"}', 1); INSERT INTO skills (id, name, directory, enabled_zcode) VALUES ('s', 's', 's', 1);")?;
+        Database::set_user_version(&conn, 30)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for (table, id) in [("mcp_servers", "m"), ("skills", "s")] {
+            let flags = conn.query_row(
+                &format!("SELECT enabled_zcode, enabled_qoder FROM {table} WHERE id = '{id}'"),
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            assert_eq!(flags, (1, 0), "{table}");
+        }
+
+        let fresh = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&fresh)?;
+        Database::apply_schema_migrations_on_conn(&fresh)?;
+        for table in ["mcp_servers", "skills"] {
+            assert!(Database::has_column(&fresh, table, "enabled_qoder")?);
         }
         Ok(())
     }
