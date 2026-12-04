@@ -825,6 +825,23 @@ impl Database {
                         Self::migrate_v30_to_v31(conn)?;
                         Self::set_user_version(conn, 31)?;
                     }
+                    31 => {
+                        // 私有 v31（ZCode 等）与官方 v4.0.47 的 v31（Qoder）内容不同：
+                        // 老私有版本已升到 v31 的库会跳过 30→31 分支，在这里补齐 Qoder 列。
+                        // 官方升级来的库已有该列，add_column_if_missing 幂等跳过。
+                        log::info!("迁移数据库从 v31 到 v32（MCP/Skills 补齐 Qoder CLI 列）");
+                        for table in ["mcp_servers", "skills"] {
+                            if Self::table_exists(conn, table)? {
+                                Self::add_column_if_missing(
+                                    conn,
+                                    table,
+                                    "enabled_qoder",
+                                    "BOOLEAN NOT NULL DEFAULT 0",
+                                )?;
+                            }
+                        }
+                        Self::set_user_version(conn, 32)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -4430,7 +4447,7 @@ mod tests {
         ")?;
         Database::apply_schema_migrations_on_conn(&conn)?;
         Database::apply_schema_migrations_on_conn(&conn)?;
-        assert_eq!(Database::get_user_version(&conn)?, 31);
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
         let rows: Vec<(String, String)> = conn.prepare(
             "SELECT source_device_id, total_cost_usd FROM usage_daily_rollups ORDER BY source_device_id"
         )?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
@@ -4487,7 +4504,7 @@ mod tests {
             PRAGMA user_version=30;
         ")?;
         Database::apply_schema_migrations_on_conn(&conn)?;
-        assert_eq!(Database::get_user_version(&conn)?, 31);
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
         let preserved: (i64, String) = conn.query_row(
             "SELECT max_retries,custom_option FROM proxy_config WHERE app_type='agy'",
             [],
@@ -4504,6 +4521,31 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(cost, "3.5");
+        Ok(())
+    }
+
+    #[test]
+    fn v32_adds_missing_qoder_columns_to_private_v31_databases() -> Result<(), AppError> {
+        // 老私有版本把库升到 v31 时没有 Qoder 列；v31→v32 必须补上。
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        for table in ["mcp_servers", "skills"] {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN enabled_qoder;"))?;
+        }
+        conn.execute_batch("PRAGMA user_version = 31;")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for table in ["mcp_servers", "skills"] {
+            assert!(Database::has_column(&conn, table, "enabled_qoder")?);
+            assert!(Database::has_column(&conn, table, "enabled_zcode")?);
+        }
+        // 列已存在的库（官方 v31 语义）也要幂等通过、不重复加列。
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch("PRAGMA user_version = 31;")?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
         Ok(())
     }
 
